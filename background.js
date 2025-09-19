@@ -1,188 +1,134 @@
+// Import needed modules
+import * as authUtils from "./auth_utils.js";
+import * as sheetsApi from "./sheets_api.js";
+import * as movedOutUtils from "./moved_out_utils.js";
+
+// Open side panel when extension icon is clicked
+chrome.action.onClicked.addListener((tab) => {
+  chrome.sidePanel.open({ tabId: tab.id });
+});
+
 // Handle extension installation or update
 chrome.runtime.onInstalled.addListener(function (details) {
   console.log("Church Attendance Extension installed");
-  
+
   // Clear any existing OAuth tokens to force re-authentication with new scopes
-  if (details.reason === 'update' || details.reason === 'install') {
-    chrome.storage.local.remove(['token'], function() {
-      console.log('OAuth token cleared. User will need to re-authenticate with new scopes.');
-    });
-  }
+  chrome.storage.local.remove("token", function () {
+    console.log("Cleared OAuth token");
+  });
 });
 
-// Handle clicking the extension icon to open the side panel
-chrome.action.onClicked.addListener((tab) => {
-  // Only open side panel on valid church pages
-  if (tab.url.includes('churchofjesuschrist.org')) {
-    // Open the side panel
-    chrome.sidePanel.open({ tabId: tab.id });
-  } else {
-    // Create notification for invalid page
-    chrome.notifications.create({
-      type: 'basic',
-      iconUrl: 'images/icon128.png',
-      title: 'Church Attendance Updater',
-      message: 'Please navigate to a Church of Jesus Christ page to use this extension.'
-    });
-  }
-});
-
-// Listen for messages from the popup or side panel
+// Handle messages from the side panel
 chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
+  console.log("Message received in background script:", request);
+
   if (request.action === "authorize") {
-    authorizeUser(sendResponse);
-    return true; // Keep the message channel open for async response
-  } else if (request.action === "fetchSheetData") {
-    fetchSheetData(request.spreadsheetId, request.sheetName, sendResponse);
-    return true; // Keep the message channel open for async response
-  } else if (request.action === "updateSheetWithNames") {
-    updateSheetWithNames(request.names, sendResponse);
-    return true; // Keep the message channel open for async response
+    // Use the imported auth module
+    authUtils.authorizeUser(sendResponse);
+    return true; // Keep the message channel open for sendResponse
+  }
+
+  if (request.action === "fetchSheetData") {
+    fetchSheetDataHandler(
+      request.spreadsheetId,
+      request.sheetName,
+      authUtils.getStoredToken,
+      sheetsApi.fetchSheetData,
+      sheetsApi.processSheetData,
+      sendResponse,
+    );
+    return true; // Keep the message channel open for sendResponse
+  }
+
+  if (request.action === "updateSheet") {
+    console.log(
+      "Received updateSheet action with names count:",
+      request.names ? request.names.length : 0,
+    );
+
+    // Format moved out names if provided
+    let formattedMovedOutNames = [];
+    if (request.movedOutNames && Array.isArray(request.movedOutNames)) {
+      formattedMovedOutNames = request.movedOutNames
+        .map((m) => {
+          if (typeof m === "string") {
+            return { name: m, gender: "" };
+          } else if (m && m.name) {
+            return { name: m.name, gender: m.gender || "" };
+          }
+          return null;
+        })
+        .filter((m) => m !== null); // Remove any invalid entries
+
+      console.log("Formatted moved out names:", formattedMovedOutNames);
+    }
+
+    updateSheetWithNames(
+      request.names,
+      formattedMovedOutNames,
+      sendResponse,
+      authUtils,
+      sheetsApi,
+      movedOutUtils,
+    );
+
+    return true; // Keep the message channel open for sendResponse
   }
 });
 
-// Function to authorize with Google
-function authorizeUser(sendResponse) {
-  chrome.identity.getAuthToken({ interactive: true }, function (token) {
-    if (chrome.runtime.lastError) {
-      console.error(chrome.runtime.lastError);
-      sendResponse({ success: false, error: chrome.runtime.lastError.message });
+/**
+ * Handler for fetching and processing sheet data
+ */
+async function fetchSheetDataHandler(
+  spreadsheetId,
+  sheetName,
+  getStoredToken,
+  fetchSheetData,
+  processSheetData,
+  sendResponse,
+) {
+  try {
+    console.log(`Fetching data from sheet: ${sheetName}`);
+
+    // Get the stored token
+    const token = await getStoredToken();
+    if (!token) {
+      sendResponse({ success: false, error: "No auth token available" });
       return;
     }
 
-    if (token) {
-      // Store token
-      chrome.storage.local.set({ token: token });
-      sendResponse({ success: true, token: token });
-    } else {
-      sendResponse({ success: false, error: "Failed to get auth token" });
-    }
-  });
-}
+    // Fetch raw data from the sheet
+    const values = await fetchSheetData(spreadsheetId, sheetName, token);
 
-// Function to fetch data from Google Sheet
-function fetchSheetData(spreadsheetId, sheetName, sendResponse) {
-  chrome.storage.local.get("token", function (data) {
-    if (!data.token) {
-      sendResponse({ success: false, error: "Not authenticated" });
-      return;
-    }
+    // Process the data
+    const processedData = processSheetData(values);
 
-    // Fetch the spreadsheet data using Google Sheets API
-    const range = `${sheetName}!A:Z`; // Get all data
-    const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}`;
-
-    fetch(url, {
-      headers: {
-        Authorization: `Bearer ${data.token}`,
-      },
-    })
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error(`HTTP error ${response.status}`);
-        }
-        return response.json();
-      })
-      .then((data) => {
-        // If sheet is empty or has no data, create an empty dataset with headers
-        if (!data.values || data.values.length === 0) {
-          // Create an empty dataset with just column headers
-          const today = new Date();
-          const formattedDate = `${today.getMonth() + 1}/${today.getDate()}/${today.getFullYear()}`;
-
-          // Empty sheet with just a header and date column
-          const emptyData = [
-            [
-              "Name", // First column for names
-              formattedDate, // Today's date as column header
-            ],
-          ];
-
-          // Process this minimal dataset
-          const processedData = processSheetData(emptyData);
-
-          // Store processed data
-          chrome.storage.local.set({ attendanceData: processedData });
-
-          sendResponse({ success: true, data: processedData });
-          return;
-        }
-
-        // Process the sheet data if it exists
-        const processedData = processSheetData(data.values);
-
-        // Store processed data
-        chrome.storage.local.set({ attendanceData: processedData });
-
-        sendResponse({ success: true, data: processedData });
-      })
-      .catch((error) => {
-        console.error("Error fetching sheet data:", error);
-        sendResponse({ success: false, error: error.message });
-      });
-  });
-}
-
-// Process the raw sheet data into a usable format
-function processSheetData(values) {
-  // Assumes the first row contains headers (dates)
-  const headers = values[0];
-  const result = [];
-
-  // Skip the header row and process each member row
-  for (let i = 1; i < values.length; i++) {
-    const row = values[i];
-    if (row.length === 0 || !row[0]) continue; // Skip empty rows
-
-    const memberData = {
-      name: row[0], // First column is member name
-    };
-
-    // Map each date column to its attendance status
-    // Our format uses TRUE for present and FALSE or empty for absent
-    for (let j = 1; j < headers.length; j++) {
-      if (headers[j]) {
-        // Convert date format from "M/D/YYYY" to "D MMM" format (e.g., "15 Jun")
-        const dateObj = new Date(headers[j]);
-        if (!isNaN(dateObj.getTime())) {
-          const day = dateObj.getDate();
-          // Get month abbreviation
-          const month = dateObj.toLocaleString("en-US", { month: "short" });
-          const formattedDate = `${day} ${month}`;
-
-          // Determine attendance status from TRUE/FALSE values
-          if (row[j] && row[j].toString().toUpperCase() === "TRUE") {
-            memberData[formattedDate] = "present";
-          } else {
-            memberData[formattedDate] = "absent";
-          }
-        } else {
-          // If date parsing fails, use the original header
-          memberData[headers[j]] =
-            row[j] && row[j].toString().toUpperCase() === "TRUE"
-              ? "present"
-              : "absent";
-        }
-      }
-    }
-
-    result.push(memberData);
-  }
-
-  return result;
-}
-
-// Function to get the stored OAuth token
-async function getToken() {
-  return new Promise((resolve) => {
-    chrome.storage.local.get(["token"], function (result) {
-      resolve(result.token);
+    // Store processed data in local storage
+    chrome.storage.local.set({ sheetData: processedData }, () => {
+      console.log("Sheet data stored in local storage");
     });
-  });
+
+    // Send processed data back to the side panel
+    sendResponse({
+      success: true,
+      data: processedData,
+    });
+  } catch (error) {
+    console.error("Error fetching sheet data:", error);
+    sendResponse({ success: false, error: error.message });
+  }
 }
 
-// Function to update Google Sheets with extracted member names
-async function updateSheetWithNames(memberNames, sendResponse) {
+/**
+ * Update Google Sheets with extracted member names and handle moved out members
+ */
+async function updateSheetWithNames(memberNames, movedOutNames, sendResponse) {
+  console.log("Starting updateSheetWithNames with:", {
+    memberCount: memberNames ? memberNames.length : 0,
+    movedOutCount: movedOutNames ? movedOutNames.length : 0,
+    movedOutNames: movedOutNames ? movedOutNames.map((m) => m.name || m) : [],
+  });
+
   try {
     // Check if we have valid member names
     if (!memberNames || memberNames.length === 0) {
@@ -190,232 +136,168 @@ async function updateSheetWithNames(memberNames, sendResponse) {
       return;
     }
 
-    // Get the OAuth token
-    const token = await getToken();
+    // Configuration
+    const spreadsheetId = "1Yk5Z0bWPao3399GKpHMw_SBxfuZECJvV_Y1uU5rKMJI"; // TODO: Make this configurable
+    const sheetName = "Attendance";
+    const moveOutsSheetName = "Move Outs 2";
+
+    // Set a flag to track if we're doing dry run or real updates
+    const DEBUG_MODE = false; // IMPORTANT: false = real API calls, true = simulate only
+    console.log(
+      "DEBUG_MODE is set to:",
+      DEBUG_MODE ? "true (simulating)" : "false (making real API calls)",
+    );
+
+    // Get auth token
+    const { getStoredToken } = authUtils;
+    const token = await getStoredToken();
+
     if (!token) {
+      sendResponse({ success: false, error: "No auth token available" });
+      return;
+    }
+
+    // Extract API functions
+    const {
+      getSpreadsheetMetadata,
+      findSheet,
+      createSheet,
+      appendRows,
+      sortSheet,
+    } = sheetsApi;
+
+    // Get spreadsheet metadata to find sheet IDs
+    console.log("Fetching spreadsheet metadata");
+    const metadata = await getSpreadsheetMetadata(spreadsheetId, token);
+    console.log(`Metadata received with ${metadata.sheets.length} sheets`);
+
+    // Find or create main attendance sheet
+    const { exists: sheetExists, sheetId: attendanceSheetId } = findSheet(
+      metadata,
+      sheetName,
+    );
+
+    if (!sheetExists) {
       sendResponse({
         success: false,
-        error: "Not authorized. Please authorize first.",
+        error: `Sheet "${sheetName}" doesn't exist`,
       });
       return;
     }
 
-    // Get spreadsheet ID from storage
-    const spreadsheetId = "1GcL6fnfT2VoXqQOyVEcD2gsW2wl87HC6TcikJ89RIps";
-    const sheetName = "attendance test 2";
+    console.log(`Found main attendance sheet with ID ${attendanceSheetId}`);
 
-    // First, check if the spreadsheet exists and get its metadata
-    const metadataUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}`;
-    const metadataResponse = await fetch(metadataUrl, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-    });
-
-    if (!metadataResponse.ok) {
-      if (metadataResponse.status === 404) {
-        // Spreadsheet doesn't exist, create it
-        sendResponse({
-          success: false,
-          error:
-            "Spreadsheet does not exist. Please create it first in Google Sheets.",
-        });
-        return;
-      } else {
-        const errorText = await metadataResponse.text();
-        throw new Error(`Failed to access spreadsheet: ${errorText}`);
-      }
-    }
-
-    const metadata = await metadataResponse.json();
-
-    // Check if our target sheet exists
-    let sheetExists = false;
-    let sheetId = null;
-
-    if (metadata && metadata.sheets) {
-      for (const sheet of metadata.sheets) {
-        if (sheet.properties.title === sheetName) {
-          sheetExists = true;
-          sheetId = sheet.properties.sheetId;
-          break;
-        }
-      }
-    }
-
-    // If sheet doesn't exist, create it
-    if (!sheetExists) {
-      console.log(`Sheet '${sheetName}' doesn't exist, creating it now...`);
-      const createSheetRequest = {
-        requests: [
-          {
-            addSheet: {
-              properties: {
-                title: sheetName,
-              },
-            },
-          },
-        ],
-      };
-
-      const createSheetUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`;
-      const createSheetResponse = await fetch(createSheetUrl, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(createSheetRequest),
-      });
-
-      if (!createSheetResponse.ok) {
-        const errorText = await createSheetResponse.text();
-        throw new Error(`Failed to create sheet: ${errorText}`);
-      }
-
-      const createSheetResult = await createSheetResponse.json();
-      sheetId = createSheetResult.replies[0].addSheet.properties.sheetId;
-
-      // Add header row for the new sheet
-      const headerRow = ["Name", "Gender", "Current Date"];
-      const addHeaderUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(sheetName)}!A1:C1?valueInputOption=RAW`;
-      const addHeaderResponse = await fetch(addHeaderUrl, {
-        method: "PUT",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          values: [headerRow],
-          majorDimension: "ROWS",
-        }),
-      });
-
-      if (!addHeaderResponse.ok) {
-        const errorText = await addHeaderResponse.text();
-        throw new Error(`Failed to add header row: ${errorText}`);
-      }
-    }
-
-    // Now fetch the current content of the sheet
-    const fetchUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(sheetName)}`;
-    const fetchResponse = await fetch(fetchUrl, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-    });
-
-    // Handle case where fetch fails after creating sheet
-    let values = [];
-    if (fetchResponse.ok) {
-      const sheetData = await fetchResponse.json();
-      values = sheetData.values || [];
-    } else {
-      // If we just created the sheet but can't fetch data yet, initialize with empty values
-      values = [["Name", "Gender", "Current Date"]];
-    }
-
-    // Get the existing names from the sheet
-    const existingNames = new Set();
-    if (values.length > 1) {
-      for (let i = 1; i < values.length; i++) {
-        if (values[i][0]) {
-          existingNames.add(values[i][0]);
-        }
-      }
-    }
-
-    // Get current date for the new records
-    const today = new Date();
-    const formattedDate = `${today.getMonth() + 1}/${today.getDate()}/${today.getFullYear()}`;
-
-    // Identify new names to add and prepare rows with proper format
-    const newRows = [];
+    // Process list of names to add to the sheet
     const newNamesList = [];
+    const newRows = [];
 
-    memberNames.forEach((member) => {
-      if (!existingNames.has(member.name)) {
-        // Format: [Name, Gender, Current Date]
-        newRows.push([member.name, member.gender || "", formattedDate]);
-        newNamesList.push(member.name);
-      }
-    });
-
-    if (newRows.length === 0) {
-      sendResponse({
-        success: true,
-        message: "No new names to add. All members already in the sheet.",
-      });
-      return;
+    for (const member of memberNames) {
+      // TODO: Check if the name already exists in the sheet
+      // For now, we'll just add all names as new rows
+      newNamesList.push(member.name);
+      newRows.push([member.name, member.gender || ""]);
     }
-
-    // Determine where to append the new rows
-    const startRow = Math.max(values.length, 1); // If the sheet is empty or only has headers
-    const appendUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(sheetName)}!A${startRow + 1}:append?valueInputOption=USER_ENTERED`;
 
     // Append the new rows to the sheet
-    const appendResponse = await fetch(appendUrl, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        values: newRows,
-        majorDimension: "ROWS",
-      }),
-    });
+    if (newRows.length > 0) {
+      console.log(`Appending ${newRows.length} new rows to the sheet`);
+      const appendResponse = await appendRows(
+        token,
+        spreadsheetId,
+        sheetName,
+        newRows,
+        DEBUG_MODE,
+      );
 
-    if (!appendResponse.ok) {
-      const errorText = await appendResponse.text();
-      throw new Error(`Failed to update sheet with new names: ${errorText}`);
+      if (!appendResponse.ok) {
+        const errorText = await appendResponse.text();
+        throw new Error(`Failed to update sheet with new names: ${errorText}`);
+      }
+
+      console.log(
+        `Successfully added ${newRows.length} new names to attendance sheet.`,
+      );
+    } else {
+      console.log("No new names to add to the sheet");
     }
 
-    // Sort the sheet (requires a separate Sheets API call)
-    // Use the actual sheetId we got earlier
-    const sortRequest = {
-      requests: [
-        {
-          sortRange: {
-            range: {
-              sheetId: sheetId || 0, // Use the sheet ID we found or created
-              startRowIndex: 1, // Skip header row
-              startColumnIndex: 0,
-              endColumnIndex: 3, // Sort based on all columns we use
-            },
-            sortSpecs: [
-              {
-                dimensionIndex: 0, // Sort by first column (names)
-                sortOrder: "ASCENDING",
-              },
-            ],
-          },
-        },
-      ],
-    };
+    console.log("movedOutNames received:", movedOutNames);
 
-    const sortUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`;
-    const sortResponse = await fetch(sortUrl, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(sortRequest),
-    });
+    // Handle moved out members
+    let movedOutProcessed = 0;
+    if (movedOutNames && movedOutNames.length > 0) {
+      console.log(`Processing ${movedOutNames.length} moved out members`);
 
-    if (!sortResponse.ok) {
-      const errorText = await sortResponse.text();
-      console.warn(`Failed to sort sheet: ${errorText}`);
-      // Continue even if sorting fails
+      // Import moved out processing function
+      const { processMovedOutMembers } = movedOutUtils;
+
+      // Process moved out members
+      const { processed, errors } = await processMovedOutMembers(
+        token,
+        spreadsheetId,
+        metadata,
+        sheetName,
+        moveOutsSheetName,
+        movedOutNames,
+        DEBUG_MODE,
+      );
+
+      movedOutProcessed = processed;
+
+      if (errors.length > 0) {
+        console.warn("Errors while processing moved out members:", errors);
+      }
+    }
+
+    // After all operations, sort the main attendance sheet
+    if (attendanceSheetId && !DEBUG_MODE) {
+      console.log("Sorting the attendance sheet");
+      const sortResponse = await sortSheet(
+        token,
+        spreadsheetId,
+        attendanceSheetId,
+      );
+
+      if (!sortResponse.ok) {
+        console.warn("Failed to sort attendance sheet");
+      } else {
+        console.log("Successfully sorted attendance sheet");
+      }
+    }
+
+    // Build response message
+    let responseMessage = "";
+    if (newNamesList.length > 0) {
+      responseMessage += `Added ${newNamesList.length} new names. `;
+    } else {
+      responseMessage += "No new names added. ";
+    }
+
+    if (movedOutProcessed > 0) {
+      responseMessage += `Moved ${movedOutProcessed} members to "${moveOutsSheetName}" sheet.`;
+    }
+
+    // Log the final outcome for debugging
+    console.log("Final outcome:");
+    console.log(`- New names added: ${newNamesList.length}`);
+    console.log(
+      `- Names moved to '${moveOutsSheetName}': ${movedOutProcessed}`,
+    );
+    if (newNamesList.length > 0) {
+      console.log("New names:", newNamesList);
+    }
+    if (movedOutNames && movedOutNames.length > 0) {
+      console.log(
+        "Moved out names:",
+        movedOutNames.map((m) => m.name || m),
+      );
     }
 
     sendResponse({
       success: true,
-      message: `Added ${newRows.length} new members to the sheet.`,
+      message: responseMessage,
       newNames: newNamesList,
+      movedOutCount: movedOutProcessed,
     });
   } catch (error) {
     console.error("Error updating sheet with names:", error);
