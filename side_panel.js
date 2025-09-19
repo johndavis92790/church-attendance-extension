@@ -1,34 +1,42 @@
-document.addEventListener('DOMContentLoaded', function() {
+import { findMovedOutMembers } from "./moved_out_utils.js";
+
+document.addEventListener("DOMContentLoaded", function () {
   // DOM elements
-  const authorizeButton = document.getElementById('authorize-button');
-  const sheetInfoText = document.getElementById('sheet-info');
-  const attendanceContainer = document.getElementById('attendance-container');
-  const extractContainer = document.getElementById('extract-container');
-  const applyAttendanceButton = document.getElementById('apply-attendance-button');
-  const resetButton = document.getElementById('reset-button');
-  const statusDiv = document.getElementById('status');
-  const extractedNamesDiv = document.getElementById('extracted-names');
-  const paginationInfoDiv = document.getElementById('pagination-info');
-  
+  const authorizeButton = document.getElementById("authorize-button");
+  const sheetInfoText = document.getElementById("sheet-info");
+  const attendanceContainer = document.getElementById("attendance-container");
+  const extractContainer = document.getElementById("extract-container");
+  const applyAttendanceButton = document.getElementById(
+    "apply-attendance-button",
+  );
+  const resetButton = document.getElementById("reset-button");
+  const statusDiv = document.getElementById("status");
+  const extractedNamesDiv = document.getElementById("extracted-names");
+  const paginationInfoDiv = document.getElementById("pagination-info");
+
   // Stats elements
-  const currentPageCountElement = document.getElementById('current-page-count');
-  const newlyAddedCountElement = document.getElementById('newly-added-count');
-  const totalUniqueCountElement = document.getElementById('total-unique-count');
-  
+  const currentPageCountElement = document.getElementById("current-page-count");
+  const newlyAddedCountElement = document.getElementById("newly-added-count");
+  const totalUniqueCountElement = document.getElementById("total-unique-count");
+
   // Hardcoded values
-  const spreadsheetId = '1GcL6fnfT2VoXqQOyVEcD2gsW2wl87HC6TcikJ89RIps';
-  const sheetName = 'attendance test 2';
-  
+  const spreadsheetId = "1GcL6fnfT2VoXqQOyVEcD2gsW2wl87HC6TcikJ89RIps";
+  const sheetName = "attendance test 2";
+  const moveOutsSheetName = "Move Outs 2";
+
+  // Store current Google Sheets members for comparison
+  let currentSheetMembers = [];
+
   // Check if already authorized and initialize UI
   initializeUI();
-  
+
   function initializeUI() {
-    chrome.storage.local.get(['token', 'attendanceData'], function(data) {
+    chrome.storage.local.get(["token", "attendanceData"], function (data) {
       if (data.token) {
         // Update button text for re-auth case
-        authorizeButton.textContent = 'Re-connect & Load Attendance Data';
-        sheetInfoText.classList.remove('hidden');
-        
+        authorizeButton.textContent = "Re-connect & Load Attendance Data";
+        sheetInfoText.classList.remove("hidden");
+
         // If we already have attendance data, show the attendance and extract containers
         if (data.attendanceData && data.attendanceData.length > 0) {
           showAttendanceForm();
@@ -37,315 +45,383 @@ document.addEventListener('DOMContentLoaded', function() {
       }
     });
   }
-  
-  // Event listeners
-  authorizeButton.addEventListener('click', authorizeAndLoadData);
-  applyAttendanceButton.addEventListener('click', applyAttendance);
-  document.getElementById('extract-names-button').addEventListener('click', extractNames);
-  document.getElementById('send-to-sheets-button').addEventListener('click', sendNamesToSheets);
-  resetButton.addEventListener('click', resetExtension);
-  
-  function authorizeAndLoadData() {
-    showStatus('Connecting to Google and loading data...', 'loading');
-    chrome.runtime.sendMessage({ action: 'authorize' }, function(response) {
-      if (response && response.token) {
-        // Successfully authorized, now load the sheet data
-        sheetInfoText.classList.remove('hidden');
-        authorizeButton.textContent = 'Re-connect & Load Attendance Data';
-        
-        // Immediately load data from the sheet
-        loadSheetData();
-      } else {
-        showStatus('Authorization failed. Please try again.', 'error');
-      }
-    });
-  }
-  
-  function loadSheetData() {
-    showStatus('Loading attendance data...', 'loading');
-    chrome.runtime.sendMessage({ 
-      action: 'fetchSheetData', 
-      spreadsheetId: spreadsheetId, 
-      sheetName: sheetName 
-    }, function(response) {
-      if (response && response.data) {
-        renderAttendanceData(response.data);
-        showAttendanceForm();
-        showExtractForm();
-        showStatus('Connected and loaded attendance data successfully!', 'success');
-      } else {
-        showStatus('Failed to load attendance data. Please try again.', 'error');
-      }
-    });
-  }
-  
-  function renderAttendanceData(data) {
-    const memberCount = data.length;
-    showStatus(`Loaded attendance data for ${memberCount} members.`, 'success');
-    
-    // Store attendance data
-    chrome.storage.local.set({ 'attendanceData': data });
-  }
-  
-  function applyAttendance() {
-    showStatus('Applying attendance data...', 'loading');
-    
-    chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
-      if (tabs.length === 0) {
-        showStatus('No active tab found. Please make sure you are on the church attendance page.', 'error');
-        return;
-      }
-      
-      const activeTab = tabs[0];
-      
-      chrome.tabs.sendMessage(activeTab.id, { action: 'applyAttendance' }, function(response) {
-        if (chrome.runtime.lastError) {
-          // Handle error when content script is not ready
-          chrome.scripting.executeScript({
-            target: { tabId: activeTab.id },
-            files: ['content.js']
-          }, function() {
-            // Retry sending message after content script is loaded
-            setTimeout(function() {
-              chrome.tabs.sendMessage(activeTab.id, { action: 'applyAttendance' }, function(response) {
-                handleAttendanceResponse(response);
-              });
-            }, 500);
-          });
-        } else {
-          handleAttendanceResponse(response);
-        }
-      });
-    });
-  }
-  
-  function handleAttendanceResponse(response) {
-    if (response && response.success) {
-      showStatus(response.message || 'Attendance applied successfully!', 'success');
-    } else {
-      showStatus(
-        response && response.error 
-          ? `Error: ${response.error}` 
-          : 'Failed to apply attendance data.',
-        'error'
-      );
-    }
-  }
-  
-  function resetExtension() {
-    showStatus('Resetting extracted names...', 'loading');
-    
-    chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
-      if (tabs.length === 0) {
-        showStatus('No active tab found.', 'error');
-        return;
-      }
-      
-      const activeTab = tabs[0];
-      
-      chrome.tabs.sendMessage(activeTab.id, { action: 'resetExtraction' }, function(response) {
-        if (chrome.runtime.lastError) {
-          // Handle error when content script is not ready
-          chrome.scripting.executeScript({
-            target: { tabId: activeTab.id },
-            files: ['content.js']
-          }, function() {
-            // Retry after content script is loaded
-            setTimeout(function() {
-              chrome.tabs.sendMessage(activeTab.id, { action: 'resetExtraction' }, function(response) {
-                handleResetResponse(response);
-              });
-            }, 500);
-          });
-        } else {
-          handleResetResponse(response);
-        }
-      });
-    });
-  }
-  
-  function handleResetResponse(response) {
-    if (response && response.success) {
-      // Clear the UI
-      extractedNamesDiv.innerHTML = '';
-      paginationInfoDiv.textContent = '';
-      currentPageCountElement.textContent = '0';
-      newlyAddedCountElement.textContent = '0';
-      totalUniqueCountElement.textContent = '0';
-      showStatus('Extracted names have been reset.', 'success');
-    } else {
-      showStatus('Failed to reset extracted names.', 'error');
-    }
-  }
-  
-  function extractNames() {
-    showStatus('Extracting names...', 'loading');
-    
-    chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
-      if (tabs.length === 0) {
-        showStatus('No active tab found. Please make sure you are on the church attendance page.', 'error');
-        return;
-      }
-      
-      const activeTab = tabs[0];
-      
-      chrome.tabs.sendMessage(activeTab.id, { action: 'extractNames' }, function(response) {
-        if (chrome.runtime.lastError) {
-          // Handle error when content script is not ready
-          chrome.scripting.executeScript({
-            target: { tabId: activeTab.id },
-            files: ['content.js']
-          }, function() {
-            // Retry after content script is loaded
-            setTimeout(function() {
-              chrome.tabs.sendMessage(activeTab.id, { action: 'extractNames' }, function(response) {
-                handleExtractResponse(response);
-              });
-            }, 500);
-          });
-        } else {
-          handleExtractResponse(response);
-        }
-      });
-    });
-  }
-  
-  function handleExtractResponse(response) {
-    if (response && response.success) {
-      const names = response.names || [];
-      
-      // Update stats
-      currentPageCountElement.textContent = response.currentPageCount || 0;
-      newlyAddedCountElement.textContent = response.newlyAddedCount || 0;
-      totalUniqueCountElement.textContent = response.totalUniqueCount || 0;
-      
-      // Display pagination info if available
-      if (response.pageInfo) {
-        paginationInfoDiv.textContent = response.pageInfo.message || '';
-      } else {
-        paginationInfoDiv.textContent = '';
-      }
-      
-      // Display the names
-      renderNames(names);
-      
-      showStatus(
-        response.message || `Extracted ${names.length} names successfully!`,
-        'success'
-      );
-    } else {
-      showStatus(
-        response && response.error 
-          ? `Error: ${response.error}` 
-          : 'Failed to extract names.',
-        'error'
-      );
-    }
-  }
-  
-  function renderNames(names) {
-    if (!names || names.length === 0) {
-      extractedNamesDiv.innerHTML = '<p>No names found.</p>';
-      return;
-    }
-    
-    // Sort names alphabetically
-    names.sort((a, b) => a.name.localeCompare(b.name));
-    
-    // Create HTML content
-    let html = '';
-    names.forEach(member => {
-      const genderInfo = member.gender ? ` (${member.gender})` : '';
-      html += `<div class="name-item">${member.name}${genderInfo}</div>`;
-    });
-    
-    extractedNamesDiv.innerHTML = html;
-  }
-  
-  function showStatus(message, type) {
-    statusDiv.textContent = message;
-    statusDiv.className = type;
-    statusDiv.classList.remove('hidden');
-    
-    // Hide status after 5 seconds for success messages
-    if (type === 'success') {
-      setTimeout(() => {
-        statusDiv.classList.add('hidden');
-      }, 5000);
-    }
-  }
-  
 
-  
-  function showAttendanceForm() {
-    attendanceContainer.classList.remove('hidden');
-  }
-  
-  function showExtractForm() {
-    extractContainer.classList.remove('hidden');
-  }
-  
-  function sendNamesToSheets() {
-    showStatus('Preparing to send names to Google Sheets...', 'loading');
-    
-    chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
-      if (tabs.length === 0) {
-        showStatus('No active tab found. Please make sure you are on the church attendance page.', 'error');
+  // Event listeners
+  authorizeButton.addEventListener("click", authorizeAndLoadData);
+  applyAttendanceButton.addEventListener("click", applyAttendance);
+  document
+    .getElementById("extract-names-button")
+    .addEventListener("click", extractNames);
+  resetButton.addEventListener("click", resetData);
+
+  // Handle connecting to Google account and loading attendance data
+  function authorizeAndLoadData() {
+    updateStatus("Connecting to Google...");
+
+    // First authorize with Google
+    chrome.runtime.sendMessage({ action: "authorize" }, function (response) {
+      if (chrome.runtime.lastError) {
+        updateStatus("Error: " + chrome.runtime.lastError.message, true);
         return;
       }
-      
-      const activeTab = tabs[0];
-      
-      // First, get the extracted names from the content script
-      chrome.tabs.sendMessage(activeTab.id, { action: 'getExtractedNames' }, function(response) {
-        if (chrome.runtime.lastError) {
-          // Handle error when content script is not ready
-          chrome.scripting.executeScript({
-            target: { tabId: activeTab.id },
-            files: ['content.js']
-          }, function() {
-            // Retry sending message after content script is loaded
-            setTimeout(function() {
-              chrome.tabs.sendMessage(activeTab.id, { action: 'getExtractedNames' }, function(response) {
-                handleGetNamesResponse(response);
-              });
-            }, 500);
-          });
-        } else {
-          handleGetNamesResponse(response);
-        }
-      });
+
+      if (response && response.success) {
+        updateStatus("Connected to Google. Loading sheet data...");
+
+        // Then fetch sheet data
+        chrome.runtime.sendMessage(
+          { action: "fetchSheetData", spreadsheetId, sheetName },
+          function (sheetResponse) {
+            if (chrome.runtime.lastError) {
+              updateStatus("Error: " + chrome.runtime.lastError.message, true);
+              return;
+            }
+
+            if (sheetResponse && sheetResponse.success) {
+              // Save current sheet members for moved out detection
+              if (sheetResponse.data && sheetResponse.data.members) {
+                currentSheetMembers = sheetResponse.data.members;
+                console.log(
+                  `Stored ${currentSheetMembers.length} members from sheet for comparison`,
+                );
+              }
+
+              updateStatus("Sheet data loaded successfully!");
+              showAttendanceForm();
+              showExtractForm();
+            } else {
+              updateStatus(
+                "Error loading sheet data: " +
+                  (sheetResponse && sheetResponse.error
+                    ? sheetResponse.error
+                    : "Unknown error"),
+                true,
+              );
+            }
+          },
+        );
+      } else {
+        updateStatus(
+          "Error connecting to Google: " +
+            (response && response.error ? response.error : "Unknown error"),
+          true,
+        );
+      }
     });
   }
-  
-  function handleGetNamesResponse(response) {
-    if (response && response.success && response.names && response.names.length > 0) {
-      const names = response.names;
-      showStatus(`Sending ${names.length} names to Google Sheets...`, 'loading');
-      
-      // Send the names to background script for uploading to Google Sheets
-      chrome.runtime.sendMessage({
-        action: 'updateSheetWithNames',
-        names: names
-      }, function(response) {
-        if (response && response.success) {
-          showStatus(response.message || `Successfully added ${response.newNames ? response.newNames.length : 'new'} names to Google Sheets.`, 'success');
-        } else {
-          showStatus(
-            response && response.error 
-              ? `Error: ${response.error}` 
-              : 'Failed to update Google Sheets.',
-            'error'
+
+  // Show the attendance form
+  function showAttendanceForm() {
+    attendanceContainer.classList.remove("hidden");
+    chrome.storage.local.get("attendanceData", function (data) {
+      if (data.attendanceData && data.attendanceData.length > 0) {
+        displayAttendanceData(data.attendanceData);
+      }
+    });
+  }
+
+  // Show the extract form
+  function showExtractForm() {
+    extractContainer.classList.remove("hidden");
+  }
+
+  // Display attendance data
+  function displayAttendanceData(data) {
+    const tableBody = document.getElementById("attendance-data");
+    tableBody.innerHTML = "";
+
+    data.forEach(function (item) {
+      const row = document.createElement("tr");
+
+      const nameCell = document.createElement("td");
+      nameCell.textContent = item.name;
+      row.appendChild(nameCell);
+
+      const dateCell = document.createElement("td");
+      dateCell.textContent = item.date || "N/A";
+      row.appendChild(dateCell);
+
+      tableBody.appendChild(row);
+    });
+  }
+
+  // Extract names from the church website
+  function extractNames() {
+    updateStatus("Extracting names from page...");
+
+    chrome.tabs.query({ active: true, currentWindow: true }, function (tabs) {
+      if (!tabs || tabs.length === 0) {
+        updateStatus("No active tab found", true);
+        return;
+      }
+
+      // With ES modules, we need to inject the function as a string
+      chrome.scripting.executeScript(
+        {
+          target: { tabId: tabs[0].id },
+          func: () => {
+            // This function runs in the context of the web page
+            function extractNamesFromPage() {
+              try {
+                // Check if we're on the right page
+                if (!document.querySelector(".directory-members")) {
+                  return [];
+                }
+
+                const membersElements = document.querySelectorAll(".member");
+                const extractedMembers = [];
+                const uniqueNames = new Set();
+
+                membersElements.forEach((memberElement) => {
+                  const nameElement =
+                    memberElement.querySelector(".member-name");
+                  if (nameElement && nameElement.textContent) {
+                    const name = nameElement.textContent.trim();
+                    if (name && !uniqueNames.has(name)) {
+                      uniqueNames.add(name);
+
+                      // Extract gender if possible
+                      let gender = "";
+                      const genderElement =
+                        memberElement.querySelector(".gender");
+                      if (genderElement) {
+                        gender = genderElement.textContent.trim();
+                      }
+
+                      extractedMembers.push({ name, gender });
+                    }
+                  }
+                });
+
+                console.log(
+                  `Extracted ${extractedMembers.length} names from the page`,
+                );
+                return extractedMembers;
+              } catch (error) {
+                console.error("Error extracting names:", error);
+                return [];
+              }
+            }
+
+            // Execute the function and return the result
+            return extractNamesFromPage();
+          },
+        },
+        (results) => {
+          if (chrome.runtime.lastError) {
+            updateStatus("Error: " + chrome.runtime.lastError.message, true);
+            return;
+          }
+
+          if (!results || results.length === 0 || !results[0].result) {
+            updateStatus("No names found on the page", true);
+            return;
+          }
+
+          const extractedMembers = results[0].result;
+
+          if (extractedMembers.length === 0) {
+            updateStatus("No names found on the page", true);
+            return;
+          }
+
+          updateStatus(`Found ${extractedMembers.length} names on the page`);
+          displayExtractedNames(extractedMembers);
+
+          // Store the extracted names
+          chrome.storage.local.set(
+            { memberNames: extractedMembers },
+            function () {
+              console.log("Stored extracted names in local storage");
+            },
           );
-        }
-      });
-    } else {
-      showStatus(
-        response && response.error 
-          ? `Error: ${response.error}` 
-          : 'No names available to send to Google Sheets.',
-        'error'
+
+          // Update stats
+          updateStats(extractedMembers.length);
+
+          // Check for moved out members
+          const movedOutMembers = detectMovedOutMembers(
+            extractedMembers,
+            currentSheetMembers,
+          );
+          if (movedOutMembers && movedOutMembers.length > 0) {
+            updateStatus(
+              `Found ${movedOutMembers.length} members who have moved out`,
+              false,
+              "warning",
+            );
+            console.log("Moved out members:", movedOutMembers);
+          }
+        },
       );
+    });
+  }
+
+  // Function that uses the imported findMovedOutMembers function
+  function detectMovedOutMembers(websiteNames, sheetMembers) {
+    console.log("Finding moved out members...");
+    console.log("Website names:", websiteNames);
+    console.log("Sheet members:", sheetMembers);
+
+    if (
+      !websiteNames ||
+      !sheetMembers ||
+      websiteNames.length === 0 ||
+      sheetMembers.length === 0
+    ) {
+      console.log("Missing data to find moved out members");
+      return [];
+    }
+
+    // Use the imported function from moved_out_utils.js
+    const movedOutMembers = findMovedOutMembers(websiteNames, sheetMembers);
+    console.log(`Found ${movedOutMembers.length} moved out members`);
+    return movedOutMembers;
+  }
+
+  // Apply attendance data to Google Sheet
+  function applyAttendance() {
+    chrome.storage.local.get("memberNames", function (data) {
+      if (!data.memberNames || data.memberNames.length === 0) {
+        updateStatus("No member names available", true);
+        return;
+      }
+
+      updateStatus("Updating attendance sheet...");
+
+      // Find moved out members
+      let movedOutMembers = [];
+      if (currentSheetMembers && currentSheetMembers.length > 0) {
+        movedOutMembers = detectMovedOutMembers(
+          data.memberNames,
+          currentSheetMembers,
+        );
+        if (movedOutMembers.length > 0) {
+          console.log(`Found ${movedOutMembers.length} moved out members`);
+          console.log("Moved out members:", movedOutMembers);
+        }
+      }
+
+      // Send the names to the background script
+      chrome.runtime.sendMessage(
+        {
+          action: "updateSheet",
+          names: data.memberNames,
+          movedOutNames: movedOutMembers,
+        },
+        function (response) {
+          if (chrome.runtime.lastError) {
+            updateStatus("Error: " + chrome.runtime.lastError.message, true);
+            return;
+          }
+
+          if (response && response.success) {
+            let statusMessage = response.message;
+
+            // Add moved out count to status if applicable
+            if (response.movedOutCount > 0) {
+              statusMessage += ` Processed ${response.movedOutCount} moved out members.`;
+            }
+
+            updateStatus(statusMessage);
+
+            // Update newly added count
+            if (response.newNames) {
+              newlyAddedCountElement.textContent = response.newNames.length;
+            }
+          } else {
+            updateStatus(
+              "Error updating sheet: " +
+                (response && response.error ? response.error : "Unknown error"),
+              true,
+            );
+          }
+        },
+      );
+    });
+  }
+
+  // Reset stored data
+  function resetData() {
+    chrome.storage.local.remove(
+      ["token", "attendanceData", "memberNames", "sheetData"],
+      function () {
+        updateStatus("Data reset successfully");
+        attendanceContainer.classList.add("hidden");
+        extractContainer.classList.add("hidden");
+        authorizeButton.textContent = "Connect to Google";
+        sheetInfoText.classList.add("hidden");
+        extractedNamesDiv.innerHTML = "";
+        currentPageCountElement.textContent = "0";
+        newlyAddedCountElement.textContent = "0";
+        totalUniqueCountElement.textContent = "0";
+        paginationInfoDiv.classList.add("hidden");
+        currentSheetMembers = [];
+      },
+    );
+  }
+
+  // Display extracted names
+  function displayExtractedNames(members) {
+    extractedNamesDiv.innerHTML = "";
+
+    // Create a table to display the names
+    const table = document.createElement("table");
+    table.className = "names-table";
+
+    // Add table header
+    const thead = document.createElement("thead");
+    const headerRow = document.createElement("tr");
+    ["Name", "Gender"].forEach((text) => {
+      const th = document.createElement("th");
+      th.textContent = text;
+      headerRow.appendChild(th);
+    });
+    thead.appendChild(headerRow);
+    table.appendChild(thead);
+
+    // Add table body
+    const tbody = document.createElement("tbody");
+    members.forEach((member) => {
+      const row = document.createElement("tr");
+
+      const nameCell = document.createElement("td");
+      nameCell.textContent = member.name;
+      row.appendChild(nameCell);
+
+      const genderCell = document.createElement("td");
+      genderCell.textContent = member.gender || "";
+      row.appendChild(genderCell);
+
+      tbody.appendChild(row);
+    });
+    table.appendChild(tbody);
+
+    extractedNamesDiv.appendChild(table);
+    paginationInfoDiv.classList.remove("hidden");
+  }
+
+  // Update stats
+  function updateStats(currentPageCount) {
+    currentPageCountElement.textContent = currentPageCount;
+
+    chrome.storage.local.get("attendanceData", function (data) {
+      const totalUnique = data.attendanceData ? data.attendanceData.length : 0;
+      totalUniqueCountElement.textContent = totalUnique;
+    });
+  }
+
+  // Update status message
+  function updateStatus(message, isError = false, type = "") {
+    statusDiv.textContent = message;
+    statusDiv.className = "status";
+
+    if (isError) {
+      statusDiv.classList.add("error");
+    } else if (type === "warning") {
+      statusDiv.classList.add("warning");
+    } else {
+      statusDiv.classList.add("success");
     }
   }
 });

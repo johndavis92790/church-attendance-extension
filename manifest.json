@@ -4,7 +4,14 @@
   "version": "1.0",
   "manifest_version": 3,
   "privacy_policy": "https://github.com/johndavis92790/church-attendance-extension/blob/main/PRIVACY.md",
-  "permissions": ["activeTab", "storage", "scripting", "identity", "sidePanel", "notifications"],
+  "permissions": [
+    "activeTab",
+    "storage",
+    "scripting",
+    "identity",
+    "sidePanel",
+    "notifications"
+  ],
   "host_permissions": [
     "https://*.google.com/*",
     "https://lcr.churchofjesuschrist.org/*"
@@ -12,13 +19,14 @@
   "action": {
     "default_title": "Church Attendance Updater"
   },
-  
+
   "side_panel": {
     "default_path": "side_panel.html"
   },
 
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "type": "module"
   },
   "oauth2": {
     "client_id": "736560032232-llijdh3g9jnhhabpespq6vtc38v0k14m.apps.googleusercontent.com",
